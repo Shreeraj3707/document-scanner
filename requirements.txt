@@ -1,13 +1,24 @@
-opencv-python-headless
+# --- already used by your app ---
+gradio>=5.0
+opencv-python
 numpy
 pillow
-gradio
-matplotlib
 pytesseract
 img2pdf
-pyttsx3
-scikit-image
-pypdf
-pymupdf
-pyzbar
 gTTS
+scikit-image
+pyzbar
+pypdf
+pymupdf>=1.23
+google-genai
+pdf2docx
+python-pptx
+qrcode[pil]
+# --- new for the 50 extra tools ---
+markdown
+langdetect
+textstat
+python-barcode
+# --- optional: only for "Remove Background" (large download) ---
+# rembg
+# onnxruntime
