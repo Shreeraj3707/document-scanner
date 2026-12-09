@@ -19,26 +19,18 @@ from pdf2docx import Converter
 from pptx import Presentation
 from pptx.util import Inches
 import qrcode
-import re
-import io
-import json
-import uuid
-import math
-import random
-import string
-import secrets
-import hashlib
-import base64
-import colorsys
-import difflib
-import csv
-import zipfile
-import textwrap
+# ===== 50 extra tools (built in) =====
+import gradio as gr
+import os, re, io, json, uuid, time, math, random, string, secrets, hashlib, base64
+import colorsys, difflib, csv, zipfile, tempfile, textwrap
 from datetime import datetime, timezone
+import numpy as np
+import cv2
+import pymupdf
 from PIL import Image, ImageOps, ImageFilter, ImageEnhance, ImageDraw, ImageFont
 from PIL.ExifTags import TAGS
+from pypdf import PdfReader, PdfWriter
 
-# ===== 50 extra tools (built in) =====
 # ---------------------------------------------------------------- helpers
 def _p(f): return f if isinstance(f, str) else f.name
 def _out(ext): return os.path.join(tempfile.gettempdir(), f"sd_{uuid.uuid4().hex[:8]}.{ext}")
@@ -425,12 +417,8 @@ def build_extra_tabs():
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding='utf-8')
 
-# --- Configuration (Dynamic Path for Windows/Linux) ---
-if os.name == 'nt':
-    pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-else:
-    pytesseract.pytesseract.tesseract_cmd = 'tesseract'
-
+# --- Configuration ---
+pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 os.makedirs("/tmp", exist_ok=True)
 if os.name == 'nt': os.makedirs(r"C:\tmp", exist_ok=True)
 
@@ -665,9 +653,11 @@ def watermark_pdf(pdf_file, watermark_text):
     if not watermark_text.strip(): raise gr.Error("Enter watermark text.")
     doc = pymupdf.open(pdf_file.name)
     for page in doc:
+        # insert_text(rotate=...) only accepts 0/90/180/270, so tilt the text with a matrix instead
         r = page.rect
         pt = pymupdf.Point(r.width * 0.15, r.height * 0.8)
-        page.insert_text(pt, watermark_text, fontsize=50, color=(1, 0, 0), morph=(pt, pymupdf.Matrix(45)), overlay=True)
+        page.insert_text(pt, watermark_text, fontsize=50, color=(1, 0, 0),
+                         morph=(pt, pymupdf.Matrix(45)), overlay=True)
     out_path = f"/tmp/watermarked_{datetime.now().strftime('%H%M%S')}.pdf"
     doc.save(out_path); doc.close()
     return out_path
@@ -709,23 +699,185 @@ def pdf_to_ppt(pdf_file):
         return out_path
     except Exception as e: raise gr.Error(f"Conversion failed: {str(e)}")
 
-# --- UI ---
+# --- UI & CSS (new frontend) ---
+
+THEME = gr.themes.Base(
+    primary_hue="teal",
+    neutral_hue="slate",
+    radius_size=gr.themes.sizes.radius_md,
+    font=[gr.themes.GoogleFont("IBM Plex Sans"), "system-ui", "sans-serif"],
+    font_mono=[gr.themes.GoogleFont("IBM Plex Mono"), "monospace"],
+).set(
+    body_background_fill="#EEF1F4",
+    body_text_color="#14213D",
+    block_background_fill="#FFFFFF",
+    block_border_color="#D5DBE3",
+    block_label_background_fill="#FFFFFF",
+    input_background_fill="#F7F9FB",
+    button_primary_background_fill="#14213D",
+    button_primary_background_fill_hover="#0B7F7A",
+    button_primary_text_color="#FFFFFF",
+)
+
+# Keeps Gradio in light mode so the palette never flips on dark-mode systems.
+FORCE_LIGHT_JS = "() => { document.body.classList.remove('dark'); }"
+
+CUSTOM_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+
+:root {
+  --paper: #EEF1F4;
+  --sheet: #FFFFFF;
+  --ink: #14213D;
+  --ink-soft: #55627C;
+  --line: #D5DBE3;
+  --scan: #0B9C95;
+  --scan-deep: #0B7F7A;
+  --mark: #FFD83D;
+}
+
+html, body, .gradio-container {
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif !important;
+}
+.gradio-container { max-width: 1240px !important; margin: 0 auto !important; padding: 20px 20px 48px !important; }
+footer { display: none !important; }
+
+/* ---------- Hero: one memorable moment (a scan line passes over the page, once) ---------- */
+#hero {
+  display: grid; grid-template-columns: 1.4fr 1fr; gap: 32px; align-items: center;
+  padding: 44px 48px; margin-bottom: 20px;
+  background: var(--sheet); border: 1px solid var(--line); border-radius: 20px;
+  position: relative; overflow: hidden;
+}
+#hero h1 {
+  font-family: 'Bricolage Grotesque', sans-serif !important;
+  font-weight: 800; font-size: clamp(2.4rem, 5vw, 4rem); line-height: 1.02;
+  letter-spacing: -0.03em; margin: 0 0 14px; color: var(--ink) !important;
+}
+#hero p { margin: 0; max-width: 46ch; font-size: 1.08rem; line-height: 1.55; color: var(--ink-soft) !important; }
+#hero .facts { display: flex; gap: 28px; margin-top: 26px; }
+#hero .facts b { display: block; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.7rem; color: var(--ink); }
+#hero .facts span { font-size: .85rem; color: var(--ink-soft); }
+
+#hero .doc {
+  position: relative; justify-self: center; width: 210px; aspect-ratio: 3/4;
+  background: #FAFBFC; border: 1px solid var(--line); border-radius: 8px;
+  padding: 22px 18px; transform: rotate(3deg);
+  box-shadow: 0 1px 0 var(--line), 0 18px 30px -22px rgba(20,33,61,.45);
+}
+#hero .doc i { display: block; height: 7px; border-radius: 4px; background: #DDE3EA; margin-bottom: 11px; }
+#hero .doc i:nth-child(3n) { width: 70%; }
+#hero .doc i.hl { background: var(--mark); }
+#hero .doc::after {
+  content: ""; position: absolute; left: -10px; right: -10px; top: 0; height: 3px;
+  background: var(--scan); box-shadow: 0 0 18px 4px rgba(11,156,149,.45);
+  animation: sweep 2.4s ease-in-out 0.4s 1 forwards; opacity: 0;
+}
+@keyframes sweep { 0% { top: 0; opacity: 1; } 90% { opacity: 1; } 100% { top: 100%; opacity: 0; } }
+
+/* ---------- Tabs ---------- */
+div[role="tablist"] {
+  background: var(--sheet) !important; border: 1px solid var(--line) !important;
+  border-radius: 14px !important; padding: 5px !important; gap: 2px !important;
+}
+button[role="tab"] {
+  border: none !important; border-radius: 10px !important; background: transparent !important;
+  color: var(--ink-soft) !important; font-weight: 500 !important; padding: 9px 16px !important;
+}
+button[role="tab"]:hover { color: var(--ink) !important; background: var(--paper) !important; }
+button[role="tab"][aria-selected="true"] {
+  color: var(--ink) !important; background: var(--mark) !important; font-weight: 600 !important;
+}
+
+/* ---------- Panels & inputs ---------- */
+.block, .form, .panel { border-radius: 14px !important; border: 1px solid var(--line) !important; box-shadow: none !important; background: var(--sheet) !important; }
+input, textarea, select { background: #F7F9FB !important; border: 1px solid var(--line) !important; color: var(--ink) !important; border-radius: 10px !important; }
+input:focus, textarea:focus, select:focus { border-color: var(--scan) !important; outline: 2px solid rgba(11,156,149,.25) !important; }
+label span, .prose, .prose p, .prose li { color: var(--ink-soft) !important; }
+h1, h2, h3, h4, .prose h1, .prose h2, .prose h3 {
+  font-family: 'Bricolage Grotesque', sans-serif !important; color: var(--ink) !important; letter-spacing: -0.01em;
+}
+.prose code { background: #E3F4F3 !important; color: var(--scan-deep) !important; border-radius: 6px; padding: 1px 6px; }
+
+/* ---------- Buttons ---------- */
+button.primary, .scan-btn {
+  background: var(--ink) !important; color: #fff !important; border: none !important;
+  border-radius: 10px !important; font-weight: 600 !important; padding: 11px 20px !important;
+  transition: background .15s ease !important;
+}
+button.primary:hover, .scan-btn:hover { background: var(--scan-deep) !important; }
+button:focus-visible, [role="tab"]:focus-visible { outline: 3px solid var(--mark) !important; outline-offset: 2px; }
+button.secondary { background: var(--sheet) !important; color: var(--ink) !important; border: 1px solid var(--line) !important; border-radius: 10px !important; }
+
+/* ---------- Home: tools grouped by job, not 15 identical cards ---------- */
+.group { margin: 26px 0 8px; }
+.group h3 { margin: 0 0 4px; font-size: 1.25rem; }
+.group > p { margin: 0 0 12px; font-size: .95rem; color: var(--ink-soft) !important; }
+.tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--sheet); }
+.tool { padding: 16px 18px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 -1px -1px 0; }
+.tool b { display: block; font-weight: 600; color: var(--ink); margin-bottom: 3px; }
+.tool span { font-size: .88rem; line-height: 1.45; color: var(--ink-soft); }
+
+@media (max-width: 760px) {
+  #hero { grid-template-columns: 1fr; padding: 28px 22px; }
+  #hero .doc { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #hero .doc::after { animation: none; opacity: 0; }
+}
+"""
+
 HERO_HTML = """
-<div style="text-align: center; padding: 40px 20px; margin-bottom: 30px; background: linear-gradient(135deg, #1e1b4b 0%, #312e81 50%, #4338ca 100%); border-radius: 20px; color: white; box-shadow: 0 10px 30px rgba(67, 56, 202, 0.4);">
-    <h1 style="font-size: 3em; margin: 0 0 10px; font-weight: 800; background: linear-gradient(to right, #a78bfa, #f472b6, #38bdf8); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">SmartDoc AI</h1>
-    <p style="font-size: 1.2em; margin: 0; color: #cbd5e1;">The Ultimate Document Processing Suite</p>
-    <div style="margin-top: 20px; font-weight: 600; color: #a5f3fc;">72 Tools | OCR | AI | PDF | Converters</div>
+<div id="hero">
+  <div>
+    <h1>SmartDoc AI</h1>
+    <p>Scan, clean, read, redact and convert documents in one place. Drop in a photo or a PDF and pick what to do with it.</p>
+    <div class="facts">
+      <div><b>72</b><span>tools</span></div>
+      <div><b>OCR</b><span>read text aloud</span></div>
+      <div><b>PDF</b><span>split, merge, convert</span></div>
+    </div>
+  </div>
+  <div class="doc" aria-hidden="true">
+    <i></i><i></i><i class="hl"></i><i></i><i></i><i></i><i class="hl"></i><i></i><i></i><i></i><i></i>
+  </div>
 </div>
 """
 
-DASHBOARD_HTML = """
-<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; margin: 20px 0;">
-  <div style="padding: 20px; border-radius: 16px; background: #1e293b; border: 1px solid #334155; color: white;"><b>Smart Scan</b><p style="color: #94a3b8; font-size: 0.9em; margin-top: 5px;">Clean up a photo as black and white, color or magic.</p></div>
-  <div style="padding: 20px; border-radius: 16px; background: #1e293b; border: 1px solid #334155; color: white;"><b>AI Auto-Pilot</b><p style="color: #94a3b8; font-size: 0.9em; margin-top: 5px;">Identify the document and extract key data with Gemini.</p></div>
-  <div style="padding: 20px; border-radius: 16px; background: #1e293b; border: 1px solid #334155; color: white;"><b>Convert PDF</b><p style="color: #94a3b8; font-size: 0.9em; margin-top: 5px;">Export to Word or PowerPoint in one click.</p></div>
-  <div style="padding: 20px; border-radius: 16px; background: #1e293b; border: 1px solid #334155; color: white;"><b>Text Blur</b><p style="color: #94a3b8; font-size: 0.9em; margin-top: 5px;">Blur every readable word to redact it.</p></div>
-</div>
-"""
+def _group(title, blurb, tools):
+    items = "".join(f'<div class="tool"><b>{n}</b><span>{d}</span></div>' for n, d in tools)
+    return f'<section class="group"><h3>{title}</h3><p>{blurb}</p><div class="tools">{items}</div></section>'
+
+DASHBOARD_HTML = (
+    _group("Scan and fix", "Start with a photo of a page.", [
+        ("Smart Scan", "Clean up a photo as black and white, color or magic."),
+        ("Creative Filters", "Grayscale, vintage and blueprint looks."),
+        ("Fix Orientation", "Rotate or flip a sideways photo."),
+        ("Auto Enhance", "Sharpen faded or blurry text."),
+        ("Watermark Remover", "Erase a marked area from an image."),
+        ("QR Generator", "Turn text or a link into a QR code."),
+    ])
+    + _group("Read and extract", "Get the words and data out of an image.", [
+        ("OCR and Speech", "Pull out the text and hear it read aloud."),
+        ("AI Auto-Pilot", "Identify the document and extract key data with Gemini."),
+        ("Signature Isolator", "Lift pen ink off a printed page."),
+        ("Barcode Scanner", "Read QR codes and barcodes."),
+    ])
+    + _group("Protect and compare", "Hide private details and spot edits.", [
+        ("Text Blur", "Blur every readable word to redact it."),
+        ("Compare Documents", "Mark what changed between two versions."),
+    ])
+    + _group("PDF toolkit", "Work with PDF files directly.", [
+        ("Images to PDF", "Combine images into one PDF."),
+        ("Split and Merge", "Extract a page or join several files."),
+        ("Compress and Rotate", "Shrink the file size or turn pages."),
+        ("Protect and Watermark", "Add a password or stamp text on each page."),
+        ("Convert PDF", "Export to Word or PowerPoint."),
+    ])
+)
+
 
 with gr.Blocks(title="SmartDoc AI") as demo:
     gr.HTML(HERO_HTML)
@@ -932,8 +1084,10 @@ with gr.Blocks(title="SmartDoc AI") as demo:
 
 if __name__ == "__main__":
     demo.launch(
-        server_name="0.0.0.0",
-        server_port=int(os.environ.get("PORT", 7860)),
-        theme=gr.themes.Base(),
+        server_name="127.0.0.1",
+        server_port=7860,
+        theme=THEME,
+        css=CUSTOM_CSS,
+        js=FORCE_LIGHT_JS,
         allowed_paths=[r"C:\tmp", "/tmp"],
     )
